@@ -7,6 +7,7 @@ import systems.deeplearning.predictNumbers
 import systems.deeplearning.trainNetwork
 import systems.noname.generate
 import systems.vibecode.vibeCodeRun
+import systems.vibecode2.vibeCodeRun2
 import util.*
 import visualizer.NumberViewer
 import javax.swing.SwingUtilities
@@ -50,6 +51,18 @@ object Main {
                 println()
             }
             return
+        }
+
+        if (vibeCode2) {
+            totoTypes.forEach {
+                println("Toto Type - ${it.name}")
+                vibeCodeRun2(
+                    totoType = it,
+                    yearFilter = 2018,
+                    numberOfPicks = predictionsSize
+                )
+                println()
+            }
         }
 
         if (deepLearning) {
