@@ -106,17 +106,17 @@ data class GeneratorConfig(
     Weight on seasonal hotness — raw count in the latest year.
     Raising it favours numbers currently on a hot streak within the year; lowering it smooths across seasons.
      */
-    val wCurrentYear: Double = 0.20,
+    val wCurrentYear: Double = 0.5,
     /*
     Weight on momentum — exponentially decayed recent frequency.
     Raising it makes the model react faster to recent draws; lowering it makes it more conservative.
      */
-    val wRecentWeighted: Double = 0.30,
+    val wRecentWeighted: Double = 0.25,
     /*
     Weight on due-ness — draws since last appearance.
     Raising it favours "overdue" numbers; lowering it lets the model ignore the due concept entirely (set to 0.0 to disable).
      */
-    val wRecency: Double = 0.25,
+    val wRecency: Double = 0.0,
 
     // How to tune: temperature is the single most impactful parameter. Start at 1.5, then try 0.8 and 2.5.
     // Watch how pool size changes. oversampleFactor of 5 is usually fine; raise to 10 if you want better selection.
@@ -125,12 +125,12 @@ data class GeneratorConfig(
     Low values (0.5–1.0) = strong preference for high-fitness numbers, less variety.
     High values (2.5+) = near-uniform sampling, more variety but weaker signal exploitation.
      */
-    val temperature: Double = 1.5,
+    val temperature: Double = 2.5,
     /*
     How many candidates to generate before picking the top requestedCount.
     Higher = more candidates to choose from (better selection quality), slower. Lower = faster, but the top-N are picked from a smaller pool.
      */
-    val oversampleFactor: Int = 50,
+    val oversampleFactor: Int = 10,
 
     // How to tune: Leave these alone unless you have a specific reason.
     // They're cheap rejections of pathological tickets and don't affect the model's edge.
@@ -139,18 +139,18 @@ data class GeneratorConfig(
     How extreme a ticket's sum can be before rejection.
     Narrowing (e.g., 10–90) rejects more outliers. Widening (0–100) disables the filter.
      */
-    val sumPercentileLow: Double = 5.0,
-    val sumPercentileHigh: Double = 95.0,
+    val sumPercentileLow: Double = 15.0,
+    val sumPercentileHigh: Double = 85.0,
     /*
     How extreme the odd/even split can be.
      */
-    val oddPercentileLow: Double = 10.0,
-    val oddPercentileHigh: Double = 90.0,
+    val oddPercentileLow: Double = 20.0,
+    val oddPercentileHigh: Double = 80.0,
     /*
     How extreme the low/high split can be.
      */
-    val lowPercentileLow: Double = 10.0,
-    val lowPercentileHigh: Double = 90.0,
+    val lowPercentileLow: Double = 25.0,
+    val lowPercentileHigh: Double = 75.0,
 
     // Optional exclusion set for restricting the allowed number pool
     val excludeNumbers: Set<Int> = emptySet()
@@ -487,12 +487,12 @@ fun allocateTicketsFromPool(
     Higher = wider coverage, more unique numbers, less overlap between tickets.
     Lower = allow concentration on top picks.
      */
-    usagePenalty: Double = 0.8,
+    usagePenalty: Double = 1.6,
     /*
     Small random perturbation to candidate scores during allocation.
     Adds run-to-run variation. Set to 0.0 for deterministic output.
      */
-    jitter: Double = 0.02,
+    jitter: Double = 0.1,
     /*
     Reproducibility. Pass a long to get identical output across runs; leave null for fresh randomness.
      */
