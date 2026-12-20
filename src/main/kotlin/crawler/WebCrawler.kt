@@ -15,7 +15,6 @@ import util.Constants.PATH_TXT_6x42
 import util.Constants.PATH_TXT_6x49
 import util.IO
 import util.Logger
-import java.io.IOException
 
 class WebCrawler {
 
@@ -100,56 +99,76 @@ class WebCrawler {
     }
 
     private fun readPage(url: String): Document? {
-        try {
-            val options = ChromeOptions().apply {
-                addArguments("--headless=new")
-                addArguments("--disable-blink-features=AutomationControlled")
-                addArguments("user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")
-            }
-            val driver = ChromeDriver(options)
-            driver.get(url)
-            Thread.sleep(4000) // let the reese84 sensor resolve
-
-            val seleniumCookies = driver.manage().cookies.associate { it.name to it.value }
-            driver.quit()
-
-            val connection = Jsoup
-                .connect(url)
-                .userAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")
-                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-                .header("Accept-Language", "bg-BG,bg;q=0.9,en-US;q=0.8,en;q=0.7")
-                .cookies(seleniumCookies)
-                .followRedirects(true)
-                .timeout(15_000)
-                .apply {
-                    execute().also {
-                        // TODO maybe not needed
-                        cookies.putAll(it.cookies())
-                    }
-                }
-
-            /* Crawler doesn't return a contentType
-            if (!connection.response().contentType().contains("text/html")) {
-                Logme.p("ERROR! Retrieved something other than HTML at $url")
-                return null
-            }*/
-
-            return when (val statusCode = connection.response().statusCode()) {
-                0, 200 -> {
-                    Logger.p("SUCCESS! Received web page at $url")
-                    connection.maxBodySize(10048000).get() // Some big number
-                }
-
-                else -> {
-                    Logger.p("ERROR! Response status code for $url - $statusCode")
-                    null
-                }
-            }
-        } catch (ioe: IOException) {
-            Logger.p("ERROR! Failed getting the page body at $url")
-            Logger.p(ioe.message)
+        val options = ChromeOptions().apply {
+            //addArguments("--headless=new")
+            addArguments("--window-size=1920,1080")
         }
 
-        return null
+        val driver = ChromeDriver(options)
+
+        try {
+            driver.manage().timeouts().pageLoadTimeout(
+                java.time.Duration.ofSeconds(30)
+            )
+
+            driver.get(url)
+
+            val wait = org.openqa.selenium.support.ui.WebDriverWait(
+                driver,
+                java.time.Duration.ofSeconds(20)
+            )
+
+            // Wait for the document to finish loading.
+            wait.until {
+                (driver as org.openqa.selenium.JavascriptExecutor)
+                    .executeScript("return document.readyState") == "complete"
+            }
+
+            // Check whether the expected lottery results are present.
+            val selector =
+                "div.tir_numbers > div.row > " +
+                        "div.col-sm-6.text-right.nopadding > span.ball-white"
+
+            // Allow time for dynamically rendered content.
+            try {
+                wait.until {
+                    driver.findElements(
+                        org.openqa.selenium.By.cssSelector(selector)
+                    ).isNotEmpty()
+                }
+            } catch (e: org.openqa.selenium.TimeoutException) {
+                val pageTitle = driver.title
+                val pageSource = driver.pageSource
+
+                Logger.p("ERROR! Expected lottery numbers were not found.")
+                Logger.p("Page title: $pageTitle")
+                Logger.p("URL: ${driver.currentUrl}")
+
+                // Do not mistake a CAPTCHA page for a valid result.
+                if (
+                    pageSource.contains("captcha", ignoreCase = true) ||
+                    pageSource.contains("reese84", ignoreCase = true)
+                ) {
+                    Logger.p("ERROR! CAPTCHA / bot protection detected.")
+                }
+
+                return null
+            }
+
+            val html = driver.pageSource
+
+            Logger.p("SUCCESS! Received web page at $url")
+
+            return Jsoup.parse(html)
+
+        } catch (e: Exception) {
+            Logger.p("ERROR! Failed getting the page body at $url")
+            Logger.p(e.message ?: "Unknown error")
+
+            return null
+
+        } finally {
+            driver.quit()
+        }
     }
 }
