@@ -7,6 +7,10 @@ package systems.vibecode2
  *               never a hardcoded N) + a constrained number generator.
  *   Approach 2: Markov chains per category, fine-grained AND coarsened,
  *               each with a chi-square independence test.
+ *   Occurrence rule: a candidate number is only allowed if its own average
+ *               occurrences-per-year (within the years selected by
+ *               yearFilter) is at or below the overall average
+ *               occurrences-per-year across all numbers in that same span.
  */
 
 import model.Draw
@@ -34,6 +38,68 @@ fun PatternAnalyzer.oddEvenCount(draw: Draw): Int =
  *  statistic. */
 fun PatternAnalyzer.groupSpread(draw: Draw): Int =
     draw.numbers.map { classifyGroup(it) }.toSet().size
+
+// =====================================================================
+// Number occurrence analysis (per year, for whichever years yearFilter
+// has already selected into the `draws` list passed into each approach)
+// =====================================================================
+
+object NumberOccurrenceAnalyzer {
+
+    /** occurrence[number][year] = how many times that number was drawn
+     *  that year, within the given draws. */
+    fun occurrencesByYear(draws: List<Draw>, totoType: TotoType): Map<Int, Map<Int, Int>> {
+        val result = (1..totoType.totalNumbers).associateWith { mutableMapOf<Int, Int>() }
+        draws.forEach { draw ->
+            draw.numbers.forEach { n ->
+                val yearMap = result.getValue(n)
+                yearMap[draw.year] = (yearMap[draw.year] ?: 0) + 1
+            }
+        }
+        return result
+    }
+
+    /** Total occurrence count of each number, summed across all given draws
+     *  (i.e. across whichever years yearFilter has already selected). */
+    fun totalOccurrences(draws: List<Draw>, totoType: TotoType): Map<Int, Int> {
+        val counts = (1..totoType.totalNumbers).associateWith { 0 }.toMutableMap()
+        draws.forEach { draw -> draw.numbers.forEach { n -> counts[n] = (counts[n] ?: 0) + 1 } }
+        return counts
+    }
+
+    /**
+     * Average occurrences-per-year for each number, over the distinct years
+     * actually present in [draws]. Dividing by the number of years (rather
+     * than using the raw total) keeps this comparable regardless of how
+     * many years yearFilter happens to select.
+     */
+    fun averageOccurrencesPerYear(draws: List<Draw>, totoType: TotoType): Map<Int, Double> {
+        val numberOfYears = draws.map { it.year }.distinct().size.coerceAtLeast(1)
+        val totals = totalOccurrences(draws, totoType)
+        return totals.mapValues { (_, total) -> total.toDouble() / numberOfYears }
+    }
+
+    /** The single overall average occurrences-per-year, across all numbers
+     *  in the pool. This is the threshold the occurrence rule compares
+     *  each candidate number's own average against. */
+    fun overallAverageOccurrencesPerYear(draws: List<Draw>, totoType: TotoType): Double {
+        val perNumber = averageOccurrencesPerYear(draws, totoType)
+        return perNumber.values.sum() / totoType.totalNumbers
+    }
+}
+
+/**
+ * The occurrence rule: a candidate number passes only if its own average
+ * occurrences-per-year is at or below [overallAveragePerYear] - i.e. it's
+ * been drawn no more often, per year, than the typical number has.
+ * Numbers that run "hot" relative to the field are discarded.
+ */
+private fun passesOccurrenceRule(
+    number: Int,
+    averageOccurrencesPerYear: Map<Int, Double>?,
+    overallAveragePerYear: Double
+): Boolean =
+    averageOccurrencesPerYear == null || (averageOccurrencesPerYear[number] ?: 0.0) <= overallAveragePerYear
 
 // =====================================================================
 // Approach 1: dynamic top-N via cumulative coverage
@@ -72,13 +138,16 @@ object TopNSelector {
  * combination. It exists purely to turn "top-N patterns per category" into
  * an actual pick, honoring the structural constraint that a number's
  * Low/High, Odd/Even and Group label must all agree with the chosen
- * patterns at the same sorted position.
+ * patterns at the same sorted position, plus the occurrence rule if supplied.
  */
 class ConstrainedPredictionGenerator(
     private val totoType: TotoType,
     private val lowHighTopN: List<Pair<List<Int>, Int>>,
     private val oddEvenTopN: List<Pair<List<Int>, Int>>,
     private val groupTopN: List<Pair<List<Int>, Int>>,
+    private val averageOccurrencesPerYear: Map<Int, Double>? = null,
+    private val overallAveragePerYear: Double = 0.0,
+    private val previousDrawNumbers: Set<Int> = emptySet(),
     private val random: Random = Random.Default
 ) {
 
@@ -97,7 +166,8 @@ class ConstrainedPredictionGenerator(
      * position in the pattern always matches the position in the final
      * sorted draw (no post-hoc re-sort, which would break the alignment).
      * Retries internally if a dead end is hit; returns null if no valid
-     * combination of numbers satisfies all three patterns together.
+     * combination of numbers satisfies all three patterns (plus the
+     * occurrence rule) together.
      */
     private fun tryGenerateOnce(
         lowHighPattern: List<Int>,
@@ -114,7 +184,9 @@ class ConstrainedPredictionGenerator(
                 val candidates = ((prev + 1)..totoType.totalNumbers).filter { n ->
                     PatternAnalyzer.classifyLowHigh(n, totoType) == lowHighPattern[pos] &&
                             PatternAnalyzer.classifyOddEven(n) == oddEvenPattern[pos] &&
-                            PatternAnalyzer.classifyGroup(n) == groupPattern[pos]
+                            PatternAnalyzer.classifyGroup(n) == groupPattern[pos] &&
+                            passesOccurrenceRule(n, averageOccurrencesPerYear, overallAveragePerYear) &&
+                            n !in previousDrawNumbers
                 }
                 if (candidates.isEmpty()) {
                     failed = true
@@ -162,10 +234,13 @@ class ConstrainedPredictionGenerator(
  * per-position build the way Approach 1 does. Instead this builds numbers
  * respecting the FINE Low/High pattern per position (reliable, only 7
  * states), then rejects candidates whose overall even-count or group-spread
- * doesn't match the coarse targets.
+ * doesn't match the coarse targets, plus the occurrence rule if supplied.
  */
 class CoarsePredictionGenerator(
     private val totoType: TotoType,
+    private val averageOccurrencesPerYear: Map<Int, Double>? = null,
+    private val overallAveragePerYear: Double = 0.0,
+    private val previousDrawNumbers: Set<Int> = emptySet(),
     private val random: Random = Random.Default
 ) {
     private fun tryGenerateOnce(
@@ -182,7 +257,9 @@ class CoarsePredictionGenerator(
             var failed = false
             for (pos in 0 until size) {
                 val candidates = ((prev + 1)..totoType.totalNumbers).filter { n ->
-                    PatternAnalyzer.classifyLowHigh(n, totoType) == lowHighPattern[pos]
+                    PatternAnalyzer.classifyLowHigh(n, totoType) == lowHighPattern[pos] &&
+                            passesOccurrenceRule(n, averageOccurrencesPerYear, overallAveragePerYear) &&
+                            n !in previousDrawNumbers
                 }
                 if (candidates.isEmpty()) {
                     failed = true
@@ -408,12 +485,26 @@ fun runApproach1(
     val oddEvenTopN = TopNSelector.selectByCoverage(oddEvenFreq, draws.size, coverage)
     val groupTopN = TopNSelector.selectByCoverage(groupFreq, draws.size, coverage)
 
+    val avgOccurrencesPerYear = NumberOccurrenceAnalyzer.averageOccurrencesPerYear(draws, totoType)
+    val overallAvgPerYear = NumberOccurrenceAnalyzer.overallAverageOccurrencesPerYear(draws, totoType)
+    val numbersPassingRule =
+        (1..totoType.totalNumbers).count { (avgOccurrencesPerYear[it] ?: 0.0) <= overallAvgPerYear }
+
+    val previousDrawNumbers = draws.sortedWith(compareBy({ it.year }, { it.id })).last().numbers.toSet()
+
     println("=== Approach 1: dynamic top-N @ ${(coverage * 100).toInt()}% coverage ===")
     println("Low/High: ${lowHighTopN.size} of ${lowHighFreq.size} patterns selected")
     println("Odd/Even: ${oddEvenTopN.size} of ${oddEvenFreq.size} patterns selected")
     println("Group:    ${groupTopN.size} of ${groupFreq.size} patterns selected")
+    println(
+        "Occurrence rule: overall average = ${"%.2f".format(overallAvgPerYear)} occurrences/year; " +
+                "$numbersPassingRule of ${totoType.totalNumbers} numbers currently pass"
+    )
+    println("Previous-draw exclusion: ${previousDrawNumbers.joinToString(", ")}")
 
-    val generator = ConstrainedPredictionGenerator(totoType, lowHighTopN, oddEvenTopN, groupTopN)
+    val generator = ConstrainedPredictionGenerator(
+        totoType, lowHighTopN, oddEvenTopN, groupTopN, avgOccurrencesPerYear, overallAvgPerYear, previousDrawNumbers
+    )
     val picks = generator.generateMultiple(numberOfPicks, excludedDraws)
     println("Generated picks (valid, playable combinations - see note below):")
     picks.forEach { pick -> println(pick.joinToString(", ")) }
@@ -443,7 +534,13 @@ fun runApproach2(
     val oddEvenCoarseChain = MarkovChainAnalyzer(oddEvenCoarseStates)
     val groupCoarseChain = MarkovChainAnalyzer(groupCoarseStates)
 
+    val avgOccurrencesPerYear = NumberOccurrenceAnalyzer.averageOccurrencesPerYear(draws, totoType)
+    val overallAvgPerYear = NumberOccurrenceAnalyzer.overallAverageOccurrencesPerYear(draws, totoType)
+    val previousDrawNumbers = sortedDraws.last().numbers.toSet()
+
     println("\n=== Approach 2: Markov chains + independence tests ===")
+    println("Occurrence rule: overall average = ${"%.2f".format(overallAvgPerYear)} occurrences/year")
+    println("Previous-draw exclusion: ${previousDrawNumbers.joinToString(", ")}")
     println("Low/High (fine, 7 states):        ${lowHighChain.independenceTest()}")
     println("Odd/Even (fine, up to 64 states):  ${oddEvenFineChain.independenceTest()}")
     println("Odd/Even (coarse, count of evens): ${oddEvenCoarseChain.independenceTest()}")
@@ -491,7 +588,10 @@ fun runApproach2(
             totoType,
             listOf(topLowHigh.first to 1),
             listOf(topOddEven.first to 1),
-            listOf(topGroup.first to 1)
+            listOf(topGroup.first to 1),
+            avgOccurrencesPerYear,
+            overallAvgPerYear,
+            previousDrawNumbers
         )
         val picks = generator.generateMultiple(numberOfPicks, excludedDraws)
         picks.forEach { pick -> println(pick.joinToString(", ")) }
@@ -512,7 +612,8 @@ fun runApproach2(
         println("At least one coarse category has never transitioned from its current state before in this dataset. No picks generated.")
     } else {
         println("Target: Low/High = $lastLowHigh (next most likely), even-count = ${topOddEvenCoarse.first}, distinct groups hit = ${topGroupCoarse.first}")
-        val coarseGenerator = CoarsePredictionGenerator(totoType)
+        val coarseGenerator =
+            CoarsePredictionGenerator(totoType, avgOccurrencesPerYear, overallAvgPerYear, previousDrawNumbers)
         val picks = coarseGenerator.generateMultiple(
             topLowHigh?.first ?: lastLowHigh,
             topOddEvenCoarse.first,
